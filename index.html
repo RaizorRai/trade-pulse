@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TradePulse — Live Day-Trade Signal Scanner</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --panel: #121722;
+    --panel2: #171d2b;
+    --border: #232b3d;
+    --text: #dbe2f0;
+    --muted: #7d8aa5;
+    --buy: #22c67a;
+    --sell: #f04a5e;
+    --hold: #8a93a8;
+    --accent: #4f8ff7;
+    --warn: #e8b23c;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.45 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    min-height: 100vh;
+  }
+  header {
+    display: flex; align-items: center; gap: 14px;
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel);
+    position: sticky; top: 0; z-index: 10;
+    flex-wrap: wrap;
+  }
+  header h1 { font-size: 18px; letter-spacing: .3px; }
+  header h1 span { color: var(--accent); }
+  .status {
+    display: flex; align-items: center; gap: 7px;
+    font-size: 12px; color: var(--muted);
+    padding: 4px 10px; border: 1px solid var(--border); border-radius: 20px;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--sell); }
+  .dot.live { background: var(--buy); box-shadow: 0 0 6px var(--buy); }
+  .disclaimer {
+    margin-left: auto;
+    font-size: 11.5px; color: var(--warn);
+    border: 1px solid rgba(232,178,60,.35); background: rgba(232,178,60,.08);
+    padding: 5px 11px; border-radius: 8px;
+    max-width: 520px;
+  }
+  .layout {
+    display: grid;
+    grid-template-columns: 330px 1fr;
+    gap: 16px;
+    padding: 16px 20px;
+    align-items: start;
+  }
+  @media (max-width: 980px) { .layout { grid-template-columns: 1fr; } }
+  .panel {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    overflow: hidden;
+  }
+  .panel h2 {
+    font-size: 12.5px; text-transform: uppercase; letter-spacing: 1px;
+    color: var(--muted); padding: 12px 14px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 8px;
+  }
+  .panel h2 small { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: normal; }
+
+  /* Scanner table */
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding: 7px 12px; text-align: right; font-size: 13px; }
+  th { color: var(--muted); font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; border-bottom: 1px solid var(--border); }
+  th:first-child, td:first-child { text-align: left; }
+  tbody tr { cursor: pointer; border-bottom: 1px solid rgba(35,43,61,.5); }
+  tbody tr:hover { background: var(--panel2); }
+  tbody tr.watched td:first-child { color: var(--accent); }
+  .up { color: var(--buy); } .down { color: var(--sell); }
+  .flash-up { animation: fup .6s; } .flash-down { animation: fdn .6s; }
+  @keyframes fup { 0% { background: rgba(34,198,122,.25); } 100% { background: transparent; } }
+  @keyframes fdn { 0% { background: rgba(240,74,94,.25); } 100% { background: transparent; } }
+
+  /* Cards */
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 14px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px; display: flex; flex-direction: column; gap: 10px;
+    transition: border-color .3s;
+  }
+  .card.sig-BUY { border-color: rgba(34,198,122,.55); }
+  .card.sig-SELL { border-color: rgba(240,74,94,.55); }
+  .card-top { display: flex; align-items: baseline; gap: 10px; }
+  .sym { font-size: 16px; font-weight: 600; }
+  .price { font-size: 15px; font-variant-numeric: tabular-nums; }
+  .pct { font-size: 13px; font-variant-numeric: tabular-nums; }
+  .badge {
+    margin-left: auto; font-size: 12.5px; font-weight: 700; letter-spacing: .8px;
+    padding: 4px 12px; border-radius: 7px; color: #0b0e14;
+  }
+  .badge.BUY { background: var(--buy); }
+  .badge.SELL { background: var(--sell); color: #fff; }
+  .badge.HOLD { background: #2a3347; color: var(--hold); }
+  canvas.spark { width: 100%; height: 46px; display: block; }
+  .conf-row { display: flex; align-items: center; gap: 9px; font-size: 11.5px; color: var(--muted); }
+  .conf-bar { flex: 1; height: 6px; border-radius: 3px; background: #232b3d; overflow: hidden; }
+  .conf-fill { height: 100%; border-radius: 3px; background: var(--hold); transition: width .4s, background .4s; }
+  .reasons { list-style: none; font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 3px; }
+  .reasons li::before { content: "•"; margin-right: 6px; color: var(--accent); }
+  .metrics { display: flex; gap: 12px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; flex-wrap: wrap; }
+  .metrics b { color: var(--text); font-weight: 600; }
+
+  /* Alerts */
+  .alerts { max-height: 300px; overflow-y: auto; }
+  .alert {
+    display: flex; gap: 10px; align-items: baseline;
+    padding: 8px 14px; border-bottom: 1px solid rgba(35,43,61,.5); font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+  .alert time { color: var(--muted); font-size: 11.5px; min-width: 60px; }
+  .alert .a-act { font-weight: 700; min-width: 42px; }
+  .alert .a-act.BUY { color: var(--buy); } .alert .a-act.SELL { color: var(--sell); } .alert .a-act.HOLD { color: var(--hold); }
+  .alert .a-why { color: var(--muted); font-size: 12px; }
+  .empty { padding: 18px 14px; color: var(--muted); font-size: 13px; }
+  .right-col { display: flex; flex-direction: column; gap: 16px; }
+  .left-col { display: flex; flex-direction: column; gap: 16px; }
+  .hint { padding: 9px 14px; font-size: 11.5px; color: var(--muted); border-top: 1px solid var(--border); }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Trade<span>Pulse</span></h1>
+  <div class="status"><div class="dot" id="dot"></div><span id="status-text">connecting…</span></div>
+  <div class="status">last tick <b id="latency" style="margin-left:4px">—</b></div>
+  <div class="disclaimer">⚠️ Educational tool — algorithmic technical signals, <b>not</b> financial advice and not a prediction of future prices. Most day traders lose money. Never trade funds you can't afford to lose.</div>
+</header>
+
+<div class="layout">
+  <div class="left-col">
+    <div class="panel">
+      <h2>🔥 Top movers — 24h % change <small id="scan-count"></small></h2>
+      <table>
+        <thead><tr><th>Pair</th><th>Price</th><th>24h %</th><th>Vol (M)</th></tr></thead>
+        <tbody id="movers"><tr><td colspan="4" class="empty">Waiting for market stream…</td></tr></tbody>
+      </table>
+      <div class="hint">Click a row to pin/unpin it on the signal board. Top movers are auto-watched.</div>
+    </div>
+  </div>
+
+  <div class="right-col">
+    <div class="cards" id="cards"></div>
+    <div class="panel">
+      <h2>⚡ Signal alerts <small id="alert-count"></small></h2>
+      <div class="alerts" id="alerts"><div class="empty">No signal changes yet — the engine alerts here the moment a symbol flips to BUY or SELL.</div></div>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+/* ================= Config ================= */
+const CFG = {
+  restBase: "https://api.binance.com",
+  wsBase: "wss://stream.binance.com:9443",
+  quote: "USDT",
+  minQuoteVolM: 8,        // ignore pairs with < $8M 24h volume (illiquid = untradeable)
+  scannerRows: 14,
+  autoWatch: 6,           // top movers auto-tracked by the signal engine
+  seedCandles: 120,       // 1m candles fetched to seed indicators
+  maxCandles: 240,
+  buyThreshold: 35,
+  sellThreshold: -35,
+  alertCooldownMs: 60_000,
+  rebalanceMs: 30_000,    // how often the auto-watchlist may rotate
+  renderMs: 700,
+};
+const EXCLUDE = /(UP|DOWN|BULL|BEAR)USDT$|^(USDC|FDUSD|TUSD|BUSD|DAI|EUR|USDP)USDT$/;
+
+/* ================= State ================= */
+const S = {
+  tickers: new Map(),   // sym -> {price, pct, volM, prevPrice}
+  watched: new Map(),   // sym -> {candles:[{t,o,h,l,c,v}], signal, lastAlertAt, pinned, seeded}
+  pinned: new Set(),
+  alerts: [],
+  lastTickAt: 0,
+  scannerWs: null, klineWs: null, klineSubs: new Set(),
+};
+
+/* ================= Indicators ================= */
+function ema(values, period) {
+  if (values.length < period) return null;
+  const k = 2 / (period + 1);
+  let e = values.slice(0, period).reduce((a, b) => a + b, 0) / period;
+  for (let i = period; i < values.length; i++) e = values[i] * k + e * (1 - k);
+  return e;
+}
+function rsi(closes, period = 14) {
+  if (closes.length < period + 1) return null;
+  let gain = 0, loss = 0;
+  for (let i = 1; i <= period; i++) {
+    const d = closes[i] - closes[i - 1];
+    d >= 0 ? gain += d : loss -= d;
+  }
+  gain /= period; loss /= period;
+  for (let i = period + 1; i < closes.length; i++) {
+    const d = closes[i] - closes[i - 1];
+    gain = (gain * (period - 1) + Math.max(d, 0)) / period;
+    loss = (loss * (period - 1) + Math.max(-d, 0)) / period;
+  }
+  if (loss === 0) return 100;
+  return 100 - 100 / (1 + gain / loss);
+}
+function vwap(candles) {
+  let pv = 0, vol = 0;
+  for (const c of candles) {
+    const tp = (c.h + c.l + c.c) / 3;
+    pv += tp * c.v; vol += c.v;
+  }
+  return vol ? pv / vol : null;
+}
+
+/* ================= Signal engine =================
+   Weighted multi-factor score in [-100, +100].
+   Every factor that fires is reported back as a human-readable reason,
+   so each signal is explainable rather than a black box. */
+function computeSignal(sym, w) {
+  const candles = w.candles;
+  if (candles.length < 30) return { action: "HOLD", score: 0, reasons: ["warming up — collecting candles"], metrics: {} };
+
+  const closes = candles.map(c => c.c);
+  const vols = candles.map(c => c.v);
+  const price = closes[closes.length - 1];
+
+  const eFast = ema(closes, 9), eSlow = ema(closes, 21);
+  const eFastPrev = ema(closes.slice(0, -1), 9), eSlowPrev = ema(closes.slice(0, -1), 21);
+  const r = rsi(closes, 14);
+  const vw = vwap(candles.slice(-90));
+  const roc5 = closes.length > 5 ? (price / closes[closes.length - 6] - 1) * 100 : 0;
+  const avgVol = vols.slice(-21, -1).reduce((a, b) => a + b, 0) / 20;
+  const volRatio = avgVol ? vols[vols.length - 1] / avgVol : 1;
+
+  let score = 0;
+  const reasons = [];
+
+  // 1) Trend: EMA9 vs EMA21 spread
+  if (eFast && eSlow) {
+    const spread = ((eFast - eSlow) / eSlow) * 100;
+    score += Math.max(-25, Math.min(25, spread * 55));
+    if (spread > 0.05) reasons.push(`uptrend: EMA9 above EMA21 (+${spread.toFixed(2)}%)`);
+    else if (spread < -0.05) reasons.push(`downtrend: EMA9 below EMA21 (${spread.toFixed(2)}%)`);
+    // Fresh crossover = strongest momentum event
+    if (eFastPrev && eSlowPrev) {
+      if (eFastPrev <= eSlowPrev && eFast > eSlow) { score += 20; reasons.push("⚡ fresh bullish EMA crossover"); }
+      if (eFastPrev >= eSlowPrev && eFast < eSlow) { score -= 20; reasons.push("⚡ fresh bearish EMA crossover"); }
+    }
+  }
+
+  // 2) RSI mean-reversion pressure
+  if (r != null) {
+    if (r <= 30) { score += (30 - r) * 1.5; reasons.push(`RSI oversold (${r.toFixed(0)}) — bounce pressure`); }
+    else if (r >= 70) { score -= (r - 70) * 1.5; reasons.push(`RSI overbought (${r.toFixed(0)}) — pullback risk`); }
+  }
+
+  // 3) Short-term momentum (5-min rate of change)
+  score += Math.max(-20, Math.min(20, roc5 * 9));
+  if (Math.abs(roc5) > 0.4) reasons.push(`${roc5 > 0 ? "surging" : "dropping"} ${roc5.toFixed(2)}% in 5 min`);
+
+  // 4) Volume confirmation — amplifies whichever way price is moving
+  if (volRatio > 2 && Math.abs(roc5) > 0.1) {
+    score += Math.sign(roc5) * Math.min(15, volRatio * 4);
+    reasons.push(`volume spike ${volRatio.toFixed(1)}× average confirms move`);
+  }
+
+  // 5) VWAP position
+  if (vw) {
+    const dv = ((price - vw) / vw) * 100;
+    score += Math.max(-8, Math.min(8, dv * 12));
+    if (Math.abs(dv) > 0.15) reasons.push(`price ${dv > 0 ? "above" : "below"} VWAP (${dv.toFixed(2)}%)`);
+  }
+
+  score = Math.max(-100, Math.min(100, score));
+  const action = score >= CFG.buyThreshold ? "BUY" : score <= CFG.sellThreshold ? "SELL" : "HOLD";
+  if (!reasons.length) reasons.push("no strong momentum — sidelines");
+  return {
+    action, score, reasons,
+    metrics: { rsi: r, roc5, volRatio, vwapDelta: vw ? ((price - vw) / vw) * 100 : null },
+  };
+}
+
+/* ================= Data plumbing ================= */
+function setStatus(live, text) {
+  document.getElementById("dot").className = "dot" + (live ? " live" : "");
+  document.getElementById("status-text").textContent = text;
+}
+
+/* Market-wide scan via REST poll (the all-market WS stream is often unavailable);
+   watched symbols additionally get real-time per-symbol WS ticker + kline streams. */
+async function pollScanner() {
+  try {
+    const res = await fetch(`${CFG.restBase}/api/v3/ticker/24hr`);
+    const list = await res.json();
+    if (!Array.isArray(list)) throw new Error("bad payload");
+    for (const t of list) {
+      const sym = t.symbol;
+      if (!sym.endsWith(CFG.quote) || EXCLUDE.test(sym)) continue;
+      const volM = parseFloat(t.quoteVolume) / 1e6;
+      if (volM < CFG.minQuoteVolM) { if (!S.watched.has(sym)) S.tickers.delete(sym); continue; }
+      const prev = S.tickers.get(sym);
+      S.tickers.set(sym, { price: parseFloat(t.lastPrice), pct: parseFloat(t.priceChangePercent), volM, prevPrice: prev ? prev.price : null });
+    }
+    S.lastTickAt = Date.now();
+    setStatus(true, "live — Binance spot market");
+  } catch (e) {
+    setStatus(false, "scan failed — retrying…");
+  }
+  setTimeout(pollScanner, 4000);
+}
+
+function openKlineSocket() {
+  const ws = new WebSocket(`${CFG.wsBase}/ws`);
+  S.klineWs = ws;
+  ws.onopen = () => { S.klineSubs.clear(); syncSubscriptions(); };
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    S.lastTickAt = Date.now();
+    if (m.e === "24hrTicker") {
+      const prev = S.tickers.get(m.s);
+      S.tickers.set(m.s, { price: parseFloat(m.c), pct: parseFloat(m.P), volM: parseFloat(m.q) / 1e6, prevPrice: prev ? prev.price : null });
+      return;
+    }
+    if (!m.k) return;
+    const w = S.watched.get(m.s);
+    if (!w || !w.seeded) return;
+    const k = m.k;
+    const candle = { t: k.t, o: +k.o, h: +k.h, l: +k.l, c: +k.c, v: +k.v };
+    const last = w.candles[w.candles.length - 1];
+    if (last && last.t === candle.t) w.candles[w.candles.length - 1] = candle;
+    else { w.candles.push(candle); if (w.candles.length > CFG.maxCandles) w.candles.shift(); }
+    updateSignal(m.s, w);   // re-scores on every tick — sub-second reaction
+  };
+  ws.onclose = () => setTimeout(openKlineSocket, 2000);
+  ws.onerror = () => ws.close();
+}
+
+function syncSubscriptions() {
+  const ws = S.klineWs;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  const want = new Set([...S.watched.keys()].flatMap(s => [`${s.toLowerCase()}@kline_1m`, `${s.toLowerCase()}@ticker`]));
+  const add = [...want].filter(x => !S.klineSubs.has(x));
+  const drop = [...S.klineSubs].filter(x => !want.has(x));
+  if (add.length) ws.send(JSON.stringify({ method: "SUBSCRIBE", params: add, id: Date.now() }));
+  if (drop.length) ws.send(JSON.stringify({ method: "UNSUBSCRIBE", params: drop, id: Date.now() + 1 }));
+  S.klineSubs = want;
+}
+
+async function seedSymbol(sym) {
+  try {
+    const res = await fetch(`${CFG.restBase}/api/v3/klines?symbol=${sym}&interval=1m&limit=${CFG.seedCandles}`);
+    const rows = await res.json();
+    const w = S.watched.get(sym);
+    if (!w || !Array.isArray(rows)) return;
+    w.candles = rows.map(r => ({ t: r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] }));
+    w.seeded = true;
+    updateSignal(sym, w);
+  } catch (e) { console.warn("seed failed", sym, e); }
+}
+
+function watch(sym, pinned) {
+  if (S.watched.has(sym)) { if (pinned) S.watched.get(sym).pinned = true; return; }
+  S.watched.set(sym, { candles: [], signal: null, lastAlertAt: 0, pinned: !!pinned, seeded: false });
+  seedSymbol(sym);
+  syncSubscriptions();
+}
+function unwatch(sym) { S.watched.delete(sym); syncSubscriptions(); }
+
+function topMovers() {
+  return [...S.tickers.entries()]
+    .sort((a, b) => Math.abs(b[1].pct) - Math.abs(a[1].pct))
+    .slice(0, CFG.scannerRows);
+}
+
+function rebalanceWatchlist() {
+  const auto = topMovers().slice(0, CFG.autoWatch).map(([s]) => s);
+  const keep = new Set([...auto, ...S.pinned]);
+  for (const sym of S.watched.keys()) {
+    if (!keep.has(sym) && !S.watched.get(sym).pinned) unwatch(sym);
+  }
+  for (const sym of keep) watch(sym, S.pinned.has(sym));
+}
+
+/* ================= Signals & alerts ================= */
+function updateSignal(sym, w) {
+  const prev = w.signal ? w.signal.action : null;
+  w.signal = computeSignal(sym, w);
+  const now = Date.now();
+  const a = w.signal.action;
+  if (a !== prev && prev !== null && a !== "HOLD" && now - w.lastAlertAt > CFG.alertCooldownMs) {
+    w.lastAlertAt = now;
+    const t = S.tickers.get(sym);
+    S.alerts.unshift({
+      time: new Date(now), sym, action: a,
+      price: t ? t.price : w.candles[w.candles.length - 1].c,
+      why: w.signal.reasons[0] || "",
+      score: w.signal.score,
+    });
+    if (S.alerts.length > 60) S.alerts.pop();
+    renderAlerts();
+  }
+}
+
+/* ================= Rendering ================= */
+const fmtP = (p) => p >= 1000 ? p.toLocaleString(undefined, { maximumFractionDigits: 2 })
+  : p >= 1 ? p.toFixed(3) : p.toPrecision(4);
+
+function renderMovers() {
+  const rows = topMovers();
+  document.getElementById("scan-count").textContent = `${S.tickers.size} liquid pairs`;
+  const tb = document.getElementById("movers");
+  tb.innerHTML = rows.map(([sym, t]) => {
+    const dir = t.prevPrice == null ? "" : t.price > t.prevPrice ? "flash-up" : t.price < t.prevPrice ? "flash-down" : "";
+    return `<tr data-sym="${sym}" class="${S.watched.has(sym) ? "watched" : ""}">
+      <td>${S.pinned.has(sym) ? "📌 " : ""}${sym.replace(CFG.quote, "")}</td>
+      <td class="${dir}">${fmtP(t.price)}</td>
+      <td class="${t.pct >= 0 ? "up" : "down"}">${t.pct >= 0 ? "+" : ""}${t.pct.toFixed(2)}%</td>
+      <td>${t.volM.toFixed(0)}</td></tr>`;
+  }).join("") || `<tr><td colspan="4" class="empty">Waiting for market stream…</td></tr>`;
+}
+
+function drawSpark(canvas, closes, color) {
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+  const pts = closes.slice(-60);
+  if (pts.length < 2) return;
+  const min = Math.min(...pts), max = Math.max(...pts), span = max - min || 1;
+  ctx.beginPath();
+  pts.forEach((p, i) => {
+    const x = (i / (pts.length - 1)) * W;
+    const y = H - 3 - ((p - min) / span) * (H - 6);
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  });
+  ctx.strokeStyle = color; ctx.lineWidth = 1.6; ctx.stroke();
+  ctx.lineTo(W, H); ctx.lineTo(0, H); ctx.closePath();
+  ctx.fillStyle = color + "22"; ctx.fill();
+}
+
+function renderCards() {
+  const box = document.getElementById("cards");
+  const syms = [...S.watched.keys()].sort((a, b) => {
+    const sa = S.watched.get(a).signal, sb = S.watched.get(b).signal;
+    return Math.abs(sb ? sb.score : 0) - Math.abs(sa ? sa.score : 0);
+  });
+  // Rebuild card shells only when the set changes; otherwise update in place
+  const existing = new Set([...box.children].map(el => el.dataset.sym));
+  if (existing.size !== syms.length || syms.some(s => !existing.has(s))) {
+    box.innerHTML = syms.map(sym => `
+      <div class="card" data-sym="${sym}">
+        <div class="card-top">
+          <span class="sym"></span><span class="price"></span><span class="pct"></span>
+          <span class="badge"></span>
+        </div>
+        <canvas class="spark"></canvas>
+        <div class="conf-row"><span>signal strength</span><div class="conf-bar"><div class="conf-fill"></div></div><span class="conf-num"></span></div>
+        <ul class="reasons"></ul>
+        <div class="metrics"></div>
+      </div>`).join("");
+  } else {
+    // keep DOM order in sync with score order
+    syms.forEach(sym => box.appendChild(box.querySelector(`.card[data-sym="${sym}"]`)));
+  }
+
+  for (const sym of syms) {
+    const w = S.watched.get(sym), t = S.tickers.get(sym), el = box.querySelector(`.card[data-sym="${sym}"]`);
+    if (!el) continue;
+    const sig = w.signal || { action: "HOLD", score: 0, reasons: ["loading…"], metrics: {} };
+    el.className = `card sig-${sig.action}`;
+    el.querySelector(".sym").textContent = (w.pinned ? "📌 " : "") + sym.replace(CFG.quote, "") + "/USDT";
+    el.querySelector(".price").textContent = t ? fmtP(t.price) : "—";
+    const pctEl = el.querySelector(".pct");
+    pctEl.textContent = t ? `${t.pct >= 0 ? "+" : ""}${t.pct.toFixed(2)}%` : "";
+    pctEl.className = "pct " + (t && t.pct >= 0 ? "up" : "down");
+    const badge = el.querySelector(".badge");
+    badge.textContent = sig.action; badge.className = "badge " + sig.action;
+    const fill = el.querySelector(".conf-fill");
+    fill.style.width = Math.abs(sig.score) + "%";
+    fill.style.background = sig.action === "BUY" ? "var(--buy)" : sig.action === "SELL" ? "var(--sell)" : "var(--hold)";
+    el.querySelector(".conf-num").textContent = sig.score.toFixed(0);
+    el.querySelector(".reasons").innerHTML = sig.reasons.slice(0, 4).map(r => `<li>${r}</li>`).join("");
+    const m = sig.metrics;
+    el.querySelector(".metrics").innerHTML = [
+      m.rsi != null ? `RSI <b>${m.rsi.toFixed(0)}</b>` : "",
+      m.roc5 != null ? `5m <b class="${m.roc5 >= 0 ? "up" : "down"}">${m.roc5.toFixed(2)}%</b>` : "",
+      m.volRatio != null ? `vol <b>${m.volRatio.toFixed(1)}×</b>` : "",
+      m.vwapDelta != null ? `vs VWAP <b>${m.vwapDelta.toFixed(2)}%</b>` : "",
+    ].filter(Boolean).join("<span style='opacity:.3'>|</span> ");
+    if (w.candles.length > 1) {
+      drawSpark(el.querySelector(".spark"), w.candles.map(c => c.c),
+        sig.action === "BUY" ? "#22c67a" : sig.action === "SELL" ? "#f04a5e" : "#4f8ff7");
+    }
+  }
+}
+
+function renderAlerts() {
+  const box = document.getElementById("alerts");
+  document.getElementById("alert-count").textContent = S.alerts.length ? `${S.alerts.length} alerts` : "";
+  if (!S.alerts.length) return;
+  box.innerHTML = S.alerts.map(a => `
+    <div class="alert">
+      <time>${a.time.toLocaleTimeString()}</time>
+      <span class="a-act ${a.action}">${a.action}</span>
+      <b>${a.sym.replace(CFG.quote, "")}</b>
+      <span>@ ${fmtP(a.price)}</span>
+      <span class="a-why">${a.why} (score ${a.score.toFixed(0)})</span>
+    </div>`).join("");
+}
+
+/* ================= Wiring ================= */
+document.getElementById("movers").addEventListener("click", (e) => {
+  const row = e.target.closest("tr[data-sym]");
+  if (!row) return;
+  const sym = row.dataset.sym;
+  if (S.pinned.has(sym)) { S.pinned.delete(sym); const w = S.watched.get(sym); if (w) w.pinned = false; }
+  else { S.pinned.add(sym); watch(sym, true); }
+  renderMovers(); renderCards();
+});
+
+setInterval(() => {
+  const age = S.lastTickAt ? Date.now() - S.lastTickAt : null;
+  document.getElementById("latency").textContent = age == null ? "—" : age < 1500 ? `${age} ms ago` : `${(age / 1000).toFixed(1)} s ago`;
+}, 500);
+
+setInterval(() => { renderMovers(); renderCards(); }, CFG.renderMs);
+setInterval(rebalanceWatchlist, CFG.rebalanceMs);
+setTimeout(rebalanceWatchlist, 2500);   // first fill as soon as the scanner has data
+
+pollScanner();
+openKlineSocket();
+</script>
+</body>
+</html>
