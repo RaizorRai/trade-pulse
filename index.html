@@ -166,7 +166,7 @@
         <div class="pt-cell"><div class="lbl">Open positions</div><div class="val" id="pt-open">0</div></div>
       </div>
       <div id="pt-positions"></div>
-      <div class="hint">Simulated fills on live prices — 0.1% fee + 0.05% slippage per side, 10% of equity per trade, stop −1.5% / target +2.5%. Trades only while a tab is open. Not real money. <button id="pt-reset">reset</button></div>
+      <div class="hint">Simulated fills on live prices — 0.1% fee + 0.05% slippage per side, 10% of equity per trade. Stops &amp; targets sized to each coin's volatility (ATR), break-even lock once in profit, entries filtered for confirmed trends. Trades only while a tab is open. Not real money. <button id="pt-reset">reset</button></div>
     </div>
 
     <div class="panel">
@@ -197,8 +197,8 @@ const CFG = {
   autoWatch: 6,           // top movers auto-tracked by the signal engine
   seedCandles: 120,       // 1m candles fetched to seed indicators
   maxCandles: 240,
-  buyThreshold: 35,
-  sellThreshold: -35,
+  buyThreshold: 40,
+  sellThreshold: -40,
   alertCooldownMs: 60_000,
   rebalanceMs: 30_000,    // how often the auto-watchlist may rotate
   renderMs: 700,
@@ -238,6 +238,17 @@ function rsi(closes, period = 14) {
   }
   if (loss === 0) return 100;
   return 100 - 100 / (1 + gain / loss);
+}
+function atrPct(candles, period = 14) {
+  if (candles.length < period + 1) return null;
+  let sum = 0;
+  const recent = candles.slice(-period - 1);
+  for (let i = 1; i < recent.length; i++) {
+    const c = recent[i], prevC = recent[i - 1].c;
+    sum += Math.max(c.h - c.l, Math.abs(c.h - prevC), Math.abs(c.l - prevC));
+  }
+  const price = candles[candles.length - 1].c;
+  return (sum / period / price) * 100;
 }
 function vwap(candles) {
   let pv = 0, vol = 0;
@@ -310,9 +321,17 @@ function computeSignal(sym, w) {
   score = Math.max(-100, Math.min(100, score));
   const action = score >= CFG.buyThreshold ? "BUY" : score <= CFG.sellThreshold ? "SELL" : "HOLD";
   if (!reasons.length) reasons.push("no strong momentum — sidelines");
+
+  // Entry quality gates for the paper trader: only take longs in a confirmed
+  // uptrend that hasn't already gone vertical (chasing spikes = buying tops).
+  const atr = atrPct(candles);
+  const trendUp = eFast != null && eSlow != null && eFast > eSlow && vw != null && price > vw;
+  const overextended = roc5 > Math.max(1.5, (atr || 0) * 2.5);
+  const entryOK = trendUp && !overextended;
+
   return {
-    action, score, reasons,
-    metrics: { rsi: r, roc5, volRatio, vwapDelta: vw ? ((price - vw) / vw) * 100 : null },
+    action, score, reasons, entryOK,
+    metrics: { rsi: r, roc5, volRatio, vwapDelta: vw ? ((price - vw) / vw) * 100 : null, atr },
   };
 }
 
@@ -426,8 +445,11 @@ const PT = {
   KEY: "tradepulse-paper-v1",
   FEE: 0.001, SLIP: 0.0005,
   RISK_FRAC: 0.10, MAX_POS: 5, MIN_NOTIONAL: 10,
-  STOP: -0.015, TAKE: 0.025,
-  REENTRY_MS: 5 * 60_000,
+  // stops/targets are sized per-position from ATR at entry; these are
+  // fallbacks for positions opened before this version
+  DEF_STOP: 1.5, DEF_TAKE: 2.5,
+  MAX_PUMP_PCT: 60,           // don't trade coins already up/down >60% on the day
+  REENTRY_MS: 10 * 60_000,
   state: null, lastExit: {},
 
   load() {
@@ -453,13 +475,19 @@ const PT = {
     return eq;
   },
 
-  onSignal(sym, action, price) {
+  onSignal(sym, sig, price) {
     if (!price) return;
     const held = this.state.positions[sym];
-    if (action === "BUY" && !held) this.open(sym, price);
-    else if (action === "SELL" && held) this.close(sym, price, "sell signal");
+    if (sig.action === "BUY" && !held) {
+      if (!sig.entryOK) return;                       // trend not confirmed, or spike-chasing
+      const t = S.tickers.get(sym);
+      if (t && Math.abs(t.pct) > this.MAX_PUMP_PCT) return;  // parabolic pump/dump — lottery, not a trade
+      this.open(sym, price, sig.metrics.atr);
+    } else if (sig.action === "SELL" && held) {
+      this.close(sym, price, "sell signal");
+    }
   },
-  open(sym, price) {
+  open(sym, price, atr) {
     const st = this.state;
     if (Object.keys(st.positions).length >= this.MAX_POS) return;
     if (Date.now() - (this.lastExit[sym] || 0) < this.REENTRY_MS) return;
@@ -467,8 +495,11 @@ const PT = {
     if (notional < this.MIN_NOTIONAL) return;
     const fillPx = price * (1 + this.SLIP);
     const qty = (notional * (1 - this.FEE)) / fillPx;
+    // Size the exits to this coin's actual volatility so 1m noise doesn't
+    // stop us out; keep reward ~1.8x risk to survive stop slippage.
+    const stopPct = Math.min(4, Math.max(1.2, (atr || 1) * 1.5));
     st.cash -= notional;
-    st.positions[sym] = { qty, entry: fillPx, cost: notional, at: Date.now() };
+    st.positions[sym] = { qty, entry: fillPx, cost: notional, at: Date.now(), stopPct, targetPct: stopPct * 1.8, beArmed: false };
     this.save();
   },
   close(sym, price, reason) {
@@ -491,9 +522,13 @@ const PT = {
   tick(sym, price) {
     const p = this.state.positions[sym];
     if (!p || !price) return;
-    const chg = (price - p.entry) / p.entry;
-    if (chg <= this.STOP) this.close(sym, price, "stop-loss");
-    else if (chg >= this.TAKE) this.close(sym, price, "take-profit");
+    const chg = ((price - p.entry) / p.entry) * 100;
+    const stop = p.stopPct || this.DEF_STOP, target = p.targetPct || this.DEF_TAKE;
+    // once up a full stop-distance, lock the trade: worst case exit ~breakeven
+    if (!p.beArmed && chg >= stop) { p.beArmed = true; this.save(); }
+    if (chg <= -stop) this.close(sym, price, "stop-loss");
+    else if (chg >= target) this.close(sym, price, "take-profit");
+    else if (p.beArmed && chg <= 0.4) this.close(sym, price, "break-even lock");
   },
   reset() {
     localStorage.removeItem(this.KEY);
@@ -543,7 +578,7 @@ function updateSignal(sym, w) {
   w.signal = computeSignal(sym, w);
   const now = Date.now();
   const a = w.signal.action;
-  if (w.seeded) PT.onSignal(sym, a, PT.price(sym));
+  if (w.seeded) PT.onSignal(sym, w.signal, PT.price(sym));
   if (a !== prev && prev !== null && a !== "HOLD" && now - w.lastAlertAt > CFG.alertCooldownMs) {
     w.lastAlertAt = now;
     const t = S.tickers.get(sym);
